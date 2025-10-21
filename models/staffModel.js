@@ -36,7 +36,10 @@ isDisable: {
         type: Boolean,
         required: true,
         default: false
-    }
+    },
+    lastLogin: { 
+        type: Date
+     }
 });
 
 const Staff = mongoose.model('Staff', staffSchema);

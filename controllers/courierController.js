@@ -91,7 +91,24 @@ export const generateCourierReport = async (req, res) => {
       }
     ]);
 
-    res.json(report);
+    // CSV-friendly created time to each row (no shape change)
+    const generatedAt = new Date();
+    res.set("X-Report-Generated-At", generatedAt.toISOString());
+
+    const prettyReport = report.map((row) => ({
+      ...row,
+      // keep numbers tidy for CSV/Excel while preserving types
+      onTimeRatePct: typeof row.onTimeRatePct === "number"
+        ? Number(row.onTimeRatePct.toFixed(2))
+        : row.onTimeRatePct,
+      // append creation timestamps for CSV consumers
+      generatedAtISO: generatedAt.toISOString(),
+      generatedAtLocal: generatedAt.toLocaleString(),
+      // optionally echo the requested month (if any)
+      month: month || null,
+    }));
+
+    res.json(prettyReport);
   } catch (err) {
     res.status(500).json({ message: "Error generating report", error: err.message });
   }

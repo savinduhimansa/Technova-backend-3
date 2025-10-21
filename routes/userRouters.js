@@ -16,10 +16,13 @@ import {
     getAllStaff,
     addStaff,
     getStaffById,
+    changePasswordStaff,
     updateStaff,
     deleteStaff,
     getMe,
-    updateMe
+    updateMe,
+    forgotPassword,
+    resetPassword,    
     // saveAdmin,
     // loginAdmin,
     // getAllAdmins,
@@ -34,7 +37,6 @@ import {
     toggleUserStatus
 } from "../controllers/userControllers.js";
 
-import { forgotPassword, resetPassword } from "../controllers/userControllers.js";
 
 import { logout } from '../controllers/userControllers.js';
 
@@ -50,11 +52,12 @@ userRouters.post("/user/verify-otp", verifyOTP);
 // Self-service profile
 userRouters.get("/user/me", verifyJWT, getMe);
 userRouters.put("/user/me", verifyJWT, updateMe);
-userRouters.post("api/auth/changePassword",changePassword);
+userRouters.put("/user/changePassword",verifyJWT, changePassword);
 
 
 userRouters.get("/staff/me", verifyJWT, getMyStaff);
 userRouters.put("/staff/me", updateMyStaff);
+userRouters.put("/staff/changePassword",verifyJWT, changePasswordStaff);
 
 // Staff Routes
 userRouters.post("/staff", saveStaff);
@@ -94,8 +97,9 @@ userRouters.delete("/staff/:id", adminAuth, deleteStaff);
 userRouters.put("/user/toggle-status/:id", adminAuth, toggleUserStatus);
 userRouters.put("/staff/toggle-status/:id", adminAuth, toggleStaffStatus);
 
-userRouters.post("/forgot-password", forgotPassword);
-userRouters.post("/reset-password", resetPassword);
+
+userRouters.post("/auth/forgot-password-otp", forgotPassword);
+userRouters.post("/auth/reset-password-otp", resetPassword);
 
 
 export default userRouters;

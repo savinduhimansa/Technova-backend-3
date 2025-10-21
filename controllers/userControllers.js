@@ -1,7 +1,7 @@
 import User from "../models/userModel.js";
 import Staff from "../models/staffModel.js";
 // import Admin from "../models/adminModel.js";
-import bcrypt from "bcrypt";
+import bcrypt, { genSalt } from "bcrypt";
 import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
 import crypto from 'crypto';
@@ -25,6 +25,7 @@ export async function saveUser(req, res) {
         const { email, firstName, lastName, password } = req.body;
 
         const hashPassword = await bcrypt.hash(password, 10);
+
 
         const otp = Math.floor(100000 + Math.random() * 900000).toString();
         const otpExpires = Date.now() + 3600000; // 1 hour
@@ -117,7 +118,6 @@ export async function loginUser(req, res) {
             
             return res.status(403).json({ message: "Account not configured for login" });
         }
-
         const isPasswordCorrect = await bcrypt.compare(password, user.password);
         if (!isPasswordCorrect) {
            
@@ -191,7 +191,7 @@ export async function addUser(req, res) {
             firstName,
             lastName,
             role,
-            password: hashPassword,
+            password,
             phone,
             isDisable: false,
             isEmailVerified: true
@@ -228,11 +228,11 @@ export async function updateUser(req, res) {
     if (!mongoose.isValidObjectId(id)) {
         return res.status(400).json({ message: "Invalid user id" });
     }
-    const { email, firstName, lastName } = req.body;
+    const { email, firstName, lastName, role, phone} = req.body;
     try {
         const user = await User.findByIdAndUpdate(
             id,
-            { email, firstName, lastName },
+            { email, firstName, lastName, role ,phone },
             { new: true, runValidators: true });
         if (!user) {
             return res.status(404).json({ message: "User not found" });
@@ -292,6 +292,7 @@ export async function forgotPassword(req, res) {
     try {
         const { email } = req.body;
         const user = await User.findOne({ email });
+        
 
         if (!user) {
             return res.status(200).json({ message: "If a user with that email exists, a password reset link has been sent." });
@@ -302,19 +303,22 @@ export async function forgotPassword(req, res) {
 
         user.passwordResetToken = hashedToken;
         user.passwordResetExpires = Date.now() + 3600000;
+
+        const otp = Math.floor(100000 + Math.random() * 900000).toString();
+        const otpExpires = Date.now() + 3600000; // 1 hour
+
+        user.otp = otp;
+        user.otpExpires = otpExpires;
+
         await user.save();
 
-        const resetUrl = `http://localhost:5001/reset-password?token=${resetToken}`;
+        const resetUrl = `http://localhost:5001/api/auth/reset-password?token=${resetToken}`;
 
         const mailOptions = {
             from: process.env.EMAIL_USER,
             to: user.email,
-            subject: 'Password Reset Request',
-            html: `
-                <p>You requested a password reset. Click the link below to reset your password:</p>
-                <a href="${resetUrl}">${resetUrl}</a>
-                <p>This link is valid for 1 hour.</p>
-            `
+            subject: 'Your OTP for Password Rest',
+            html: `Your one-time password (OTP) is: <b>${otp}</b>. This code is valid for 1 hour.`
         };
 
         transporter.sendMail(mailOptions, (error, info) => {
@@ -335,20 +339,28 @@ export async function forgotPassword(req, res) {
 // Function to handle the password reset
 export async function resetPassword(req, res) {
     try {
-        const { token, newPassword } = req.body;
-
+        const { email,newPassword } = req.body;
+        // console.log(req.body);
+        const resetToken = crypto.randomBytes(32).toString('hex');
+        const token = resetToken;
+        
         const hashedToken = crypto.createHash('sha256').update(token).digest('hex');
-
+        
         const user = await User.findOne({
-            passwordResetToken: hashedToken,
-            passwordResetExpires: { $gt: Date.now() }
+            // passwordResetToken: hashedToken,
+            // passwordResetExpires: { $gt: Date.now() }
+            email: email
         });
+
+        
 
         if (!user) {
             return res.status(400).json({ message: "Invalid or expired token." });
         }
-
-        user.password = await bcrypt.hash(newPassword, 10);
+        
+        user.password = newPassword;
+        console.log(user.password);
+        console.log(user.password); 
         user.passwordResetToken = undefined;
         user.passwordResetExpires = undefined;
         await user.save();
@@ -385,7 +397,7 @@ export async function getMe(req, res) {
   
     try {
     const id =req.user.userId
-    console.log(id);
+    // console.log(id);
     if (!id) return res.status(401).json({ message: "Unauthorized" });
         
     const user = await User.findOne({ _id:id });
@@ -423,11 +435,18 @@ export async function updateMe(req, res) {
 
 // POST /api/auth/change-password
 export async function changePassword(req, res) {
+    
   try {
-    const id = req.user.id
-    if (!id) return res.status(401).json({ message: "Unauthorized" });
+    const id = req.user.userId;
+    if (!id) {
+        return res.status(401).json({ message: "Unauthorized" });
+    }
 
-    const { currentPassword, newPassword } = req.body ?? {};
+    const currentPassword = req.body.currentPassword;
+    const newPassword = req.body.newPassword;
+
+    
+
     if (!currentPassword || !newPassword) {
       return res.status(400).json({ message: "currentPassword and newPassword are required" });
     }
@@ -438,12 +457,14 @@ export async function changePassword(req, res) {
     const user = await User.findById(id).select("+password");
     if (!user) return res.status(404).json({ message: "User not found" });
     if (user.isDisable) return res.status(403).json({ message: "Account is deactivated" });
-
+    
+    // console.log(user.password);
+    // console.log(currentPassword);
     const ok = await bcrypt.compare(String(currentPassword), String(user.password));
     if (!ok) return res.status(400).json({ message: "Current password is incorrect" });
 
     const salt = await bcrypt.genSalt(10);
-    user.password = await bcrypt.hash(String(newPassword), salt);
+    user.password = newPassword;
     await user.save();
 
     return res.json({ message: "Password changed successfully" });
@@ -451,6 +472,47 @@ export async function changePassword(req, res) {
     return res.status(500).json({ message: e.message });
   }
 }
+
+
+export async function changePasswordStaff(req, res) {
+    // console.log(req.user.staffId);
+  try {
+    const id = req.user.staffId;
+    if (!id) {
+        return res.status(401).json({ message: "Unauthorized" });
+    }
+
+    const currentPassword = req.body.currentPassword;
+    const newPassword = req.body.newPassword;
+
+    
+
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({ message: "currentPassword and newPassword are required" });
+    }
+    if (String(newPassword).length < 6) {
+      return res.status(400).json({ message: "New password must be at least 6 characters" });
+    }
+
+    const user = await Staff.findById(id).select("+password");
+    if (!user) return res.status(404).json({ message: "User not found" });
+    if (user.isDisable) return res.status(403).json({ message: "Account is deactivated" });
+    
+    const ok = currentPassword == user.password;
+    if (!ok) return res.status(400).json({ message: "Current password is incorrect" });
+
+    const salt = await bcrypt.genSalt(10);
+    user.password = newPassword
+    await user.save();
+
+    return res.json({ message: "Password changed successfully" });
+  } catch (e) {
+    return res.status(500).json({ message: e.message });
+  }
+}
+
+
+
 
 // ===== Self-service profile =====
 const safeStaff = (s) => ({
@@ -473,7 +535,6 @@ export async function getMyStaff(req, res) {
     if (!id) return res.status(401).json({ message: "Unauthorized" });
 
     const staff = await Staff.findById(id);
-    // console.log(staff);
     if (!staff) return res.status(404).json({ message: "Staff not found" });
     if (staff.isDisable) return res.status(403).json({ message: "Account is deactivated" });
 
@@ -577,7 +638,7 @@ export async function loginStaff(req, res) {
     // If your Staff schema has `select: false` on password, include +password.
     const staff = await Staff.findOne({ email }).select("+password");
 
-    // ✅ Guard before touching any properties
+    // Guard before touching any properties
     if (!staff) {
       return res.status(404).json({ message: "Invalid credentials" });
     }
@@ -589,7 +650,7 @@ export async function loginStaff(req, res) {
       return res.status(403).json({ message: "Account not configured for login" });
     }
 
-    // ✅ Compare safely
+    // Compare safely
     const isPasswordCorrect = await bcrypt.compare(String(password), String(staff.password));
     if (!isPasswordCorrect) {
       return res.status(403).json({ message: "Invalid credentials" });
@@ -753,8 +814,6 @@ export async function logout(req, res) {
          return res.status(500).json({ message: "Logout failed" });
      }
 }
-
-
 
 
 

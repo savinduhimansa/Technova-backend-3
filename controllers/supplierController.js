@@ -70,6 +70,9 @@ export const getSuppliers = async (req, res) => {
       maxBalance,
       minPayments,
       maxPayments,
+      hasPendingOrder,
+      minPendingCount,
+      maxPendingCount,
     } = req.query;
 
     const filter = {};
@@ -83,6 +86,7 @@ export const getSuppliers = async (req, res) => {
         { email: rx },
         { contactNo: rx },
         { address: rx },
+        { description: rx },
       ];
     }
 
@@ -95,6 +99,18 @@ export const getSuppliers = async (req, res) => {
       filter.payments = {};
       if (minPayments != null) filter.payments.$gte = Number(minPayments);
       if (maxPayments != null) filter.payments.$lte = Number(maxPayments);
+    }
+
+    if (hasPendingOrder != null) {
+      const val = String(hasPendingOrder).toLowerCase();
+      if (val === "true" || val === "false") {
+        filter.hasPendingOrder = val === "true";
+      }
+    }
+    if (minPendingCount != null || maxPendingCount != null) {
+      filter.pendingOrderCount = {};
+      if (minPendingCount != null) filter.pendingOrderCount.$gte = Number(minPendingCount);
+      if (maxPendingCount != null) filter.pendingOrderCount.$lte = Number(maxPendingCount);
     }
 
     const suppliers = await Supplier.find(filter).sort({ supplierName: 1 });
@@ -233,6 +249,253 @@ export const addSupplierPayment = async (req, res) => {
     res.status(200).json({
       success: true,
       message: "Payment recorded successfully",
+      data: supplier,
+    });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+/* ========== NEW: Pending-order & description helpers (now support embedded entries) ========== */
+
+// ✅ Update supplier description
+export const setSupplierDescription = async (req, res) => {
+  if (!requireInventoryAccess(req, res)) return;
+  try {
+    const { id } = req.params;
+    const { description } = req.body;
+
+    const query = isObjectId(id) ? { _id: id } : { supplierId: id };
+    const supplier = await Supplier.findOne(query);
+    if (!supplier) {
+      return res.status(404).json({ success: false, message: "Supplier not found" });
+    }
+
+    supplier.description = description ?? supplier.description;
+    await supplier.save();
+
+    res.status(200).json({
+      success: true,
+      message: "Description updated successfully",
+      data: supplier,
+    });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+// ✅ Toggle pending status + optional note
+export const setPendingStatus = async (req, res) => {
+  if (!requireInventoryAccess(req, res)) return;
+  try {
+    const { id } = req.params;
+    const { hasPendingOrder, note } = req.body;
+
+    if (hasPendingOrder == null) {
+      return res.status(400).json({ success: false, message: "hasPendingOrder is required" });
+    }
+
+    const query = isObjectId(id) ? { _id: id } : { supplierId: id };
+    const supplier = await Supplier.findOne(query);
+    if (!supplier) {
+      return res.status(404).json({ success: false, message: "Supplier not found" });
+    }
+
+    supplier.hasPendingOrder = Boolean(hasPendingOrder);
+    if (note !== undefined) supplier.pendingOrderNote = String(note);
+
+    // If turning off, clear both styles
+    if (!supplier.hasPendingOrder) {
+      supplier.pendingOrderIds = [];
+      supplier.pendingOrders = [];
+      supplier.pendingOrderCount = 0;
+    }
+
+    await supplier.save();
+
+    res.status(200).json({
+      success: true,
+      message: "Pending status updated successfully",
+      data: supplier,
+    });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * ✅ Add pending (supports either:
+ *    - { entry: { ref, title?, amount?, eta?, note? } }  OR
+ *    - { orderId, note? }  (legacy ObjectId linking)
+ */
+export const addPendingOrderId = async (req, res) => {
+  if (!requireInventoryAccess(req, res)) return;
+  try {
+    const { id } = req.params;
+    const { orderId, note, entry } = req.body;
+
+    const query = isObjectId(id) ? { _id: id } : { supplierId: id };
+    const supplier = await Supplier.findOne(query);
+    if (!supplier) {
+      return res.status(404).json({ success: false, message: "Supplier not found" });
+    }
+
+    // NEW: embedded entry mode
+    if (entry && entry.ref) {
+      supplier.pendingOrders.push({
+        ref: String(entry.ref).trim(),
+        title: entry.title ?? "",
+        amount: entry.amount ?? undefined,
+        eta: entry.eta ? new Date(entry.eta) : undefined,
+        note: entry.note ?? (note ?? ""),
+        createdBy: req?.user?.email || req?.user?.name || req?.staff?.email || "",
+      });
+      supplier.pendingOrderCount =
+        (supplier.pendingOrderIds?.length || 0) + (supplier.pendingOrders?.length || 0);
+      supplier.hasPendingOrder = supplier.pendingOrderCount > 0;
+
+      await supplier.save();
+      return res.status(200).json({
+        success: true,
+        message: "Pending order entry added",
+        data: supplier,
+      });
+    }
+
+    // Legacy: ObjectId mode
+    if (!isObjectId(orderId)) {
+      return res.status(400).json({ success: false, message: "Provide entry.ref or a valid orderId" });
+    }
+
+    supplier.pendingOrderIds = supplier.pendingOrderIds || [];
+    if (!supplier.pendingOrderIds.some((oid) => String(oid) === String(orderId))) {
+      supplier.pendingOrderIds.push(orderId);
+    }
+    if (note !== undefined) supplier.pendingOrderNote = String(note);
+
+    supplier.pendingOrderCount =
+      (supplier.pendingOrderIds?.length || 0) + (supplier.pendingOrders?.length || 0);
+    supplier.hasPendingOrder = supplier.pendingOrderCount > 0;
+
+    await supplier.save();
+
+    res.status(200).json({
+      success: true,
+      message: "Pending order linked successfully",
+      data: supplier,
+    });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+// ✅ Remove pending (supports { entryId } or { orderId })
+export const removePendingOrderId = async (req, res) => {
+  if (!requireInventoryAccess(req, res)) return;
+  try {
+    const { id } = req.params;
+    const { orderId, entryId } = req.body;
+
+    const query = isObjectId(id) ? { _id: id } : { supplierId: id };
+    const supplier = await Supplier.findOne(query);
+    if (!supplier) {
+      return res.status(404).json({ success: false, message: "Supplier not found" });
+    }
+
+    // Remove embedded entry
+    if (entryId && isObjectId(entryId)) {
+      supplier.pendingOrders = (supplier.pendingOrders || []).filter(
+        (e) => String(e._id) !== String(entryId)
+      );
+      supplier.pendingOrderCount =
+        (supplier.pendingOrderIds?.length || 0) + (supplier.pendingOrders?.length || 0);
+      supplier.hasPendingOrder = supplier.pendingOrderCount > 0;
+
+      await supplier.save();
+      return res.status(200).json({
+        success: true,
+        message: "Pending entry removed",
+        data: supplier,
+      });
+    }
+
+    // Remove legacy ObjectId link
+    if (!isObjectId(orderId)) {
+      return res.status(400).json({ success: false, message: "Provide entryId or a valid orderId" });
+    }
+
+    supplier.pendingOrderIds = (supplier.pendingOrderIds || []).filter(
+      (oid) => String(oid) !== String(orderId)
+    );
+    supplier.pendingOrderCount =
+      (supplier.pendingOrderIds?.length || 0) + (supplier.pendingOrders?.length || 0);
+    supplier.hasPendingOrder = supplier.pendingOrderCount > 0;
+
+    await supplier.save();
+
+    res.status(200).json({
+      success: true,
+      message: "Pending order unlinked successfully",
+      data: supplier,
+    });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+// ✅ Clear all (both arrays)
+export const clearPendingOrders = async (req, res) => {
+  if (!requireInventoryAccess(req, res)) return;
+  try {
+    const { id } = req.params;
+    const { note } = req.body || {};
+
+    const query = isObjectId(id) ? { _id: id } : { supplierId: id };
+    const supplier = await Supplier.findOne(query);
+    if (!supplier) {
+      return res.status(404).json({ success: false, message: "Supplier not found" });
+    }
+
+    supplier.pendingOrderIds = [];
+    supplier.pendingOrders = [];
+    supplier.pendingOrderCount = 0;
+    supplier.hasPendingOrder = false;
+    if (note !== undefined) supplier.pendingOrderNote = String(note);
+
+    await supplier.save();
+
+    res.status(200).json({
+      success: true,
+      message: "All pending orders cleared",
+      data: supplier,
+    });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+// ✅ Sync meta (counts both)
+export const syncPendingOrderMeta = async (req, res) => {
+  if (!requireInventoryAccess(req, res)) return;
+  try {
+    const { id } = req.params;
+
+    const query = isObjectId(id) ? { _id: id } : { supplierId: id };
+    const supplier = await Supplier.findOne(query);
+    if (!supplier) {
+      return res.status(404).json({ success: false, message: "Supplier not found" });
+    }
+
+    supplier.pendingOrderIds = supplier.pendingOrderIds || [];
+    supplier.pendingOrders = supplier.pendingOrders || [];
+    supplier.pendingOrderCount = supplier.pendingOrderIds.length + supplier.pendingOrders.length;
+    supplier.hasPendingOrder = supplier.pendingOrderCount > 0;
+
+    await supplier.save();
+
+    res.status(200).json({
+      success: true,
+      message: "Pending order metadata synchronized",
       data: supplier,
     });
   } catch (error) {

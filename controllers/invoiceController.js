@@ -23,7 +23,7 @@ export const generateInvoice = async (req, res) => {
     const lines = order.products.map((p) => {
       const unitPrice = Number(p?.product?.price || p.unitPrice || 0);
       const qty = Number(p?.quantity || 0);
-      const discount = Number(order.discount || 0);   // 👈 global discount
+      const discount = Number(order.discount || 0);
       const lineTotal = unitPrice * qty * (1 - discount / 100);
 
       return {
@@ -51,7 +51,7 @@ export const generateInvoice = async (req, res) => {
       status: order.status,
     });
 
-    // ===== PDF stream (unchanged from your latest working layout) =====
+    // ===== PDF stream (layout preserved) =====
     const doc = new PDFDocument({ size: "A4", margin: 50 });
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename=${invoiceID}.pdf`);
@@ -84,9 +84,15 @@ export const generateInvoice = async (req, res) => {
     // Meta
     doc.fillColor("#111827");
     let y = 110;
+
+    // 👉 Put time next to date (single line) to keep layout aligned
+    const issuedAt = new Date(invoice.createdAt || Date.now());
+    const dateStr = issuedAt.toLocaleDateString();
+    const timeStr = issuedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
     label("Invoice ID", invoice.invoiceID, 50, y);
     label("Order ID", order.orderID, 220, y);
-    label("Date", new Date(invoice.createdAt || Date.now()).toLocaleDateString(), 390, y);
+    label("Date", `${dateStr} ${timeStr}`, 390, y); // ⬅️ Date + Time together
 
     // Separator
     y += 42;

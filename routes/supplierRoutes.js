@@ -10,6 +10,16 @@ import {
   addSupplierPayment,
 } from "../controllers/supplierController.js"; // keep this path if your folder is named "controller"
 
+// ✅ ADD: separate import for new handlers (so we don't touch the line above)
+import {
+  setSupplierDescription,
+  setPendingStatus,
+  addPendingOrderId,
+  removePendingOrderId,
+  clearPendingOrders,
+  syncPendingOrderMeta,
+} from "../controllers/supplierController.js";
+
 const router = express.Router();
 
 /**
@@ -26,5 +36,16 @@ router.delete("/:id", deleteSupplier); // Delete
  */
 router.patch("/:id/balance", setSupplierBalance); // Set absolute balance
 router.post("/:id/payments", addSupplierPayment); // Add a payment (increments `payments`)
+
+/**
+ * ✅ NEW: description & pending-order helpers (non-breaking)
+ */
+router.patch("/:id/description", setSupplierDescription);
+
+router.patch("/:id/pending/status", setPendingStatus);
+router.post("/:id/pending/add", addPendingOrderId);
+router.post("/:id/pending/remove", removePendingOrderId);
+router.post("/:id/pending/clear", clearPendingOrders);
+router.post("/:id/pending/sync", syncPendingOrderMeta);
 
 export default router;

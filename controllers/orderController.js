@@ -92,6 +92,7 @@ export const listConfirmedOrders = async (req, res, next) => {
   }
 };
 
+
 // Update an order
 export const updateOrder = async (req, res, next) => {
   if (!canManage(req)) return res.status(403).json({ message: "Not authorized" });
@@ -103,9 +104,29 @@ export const updateOrder = async (req, res, next) => {
     const order = await Order.findById(id);
     if (!order) return res.status(404).json({ message: "Order not found" });
 
-    // Handle products update
+    // Strict lock: absolutely block ANY edits to cancelled orders
+    if (order.status === "Cancelled") {
+      return res.status(400).json({ message: "Cancelled orders are locked and cannot be modified" });
+    }
+
+    // --- Customer-placed order: allow only limited fields (already restricted) ---
+    if (order.user) {
+      // Still enforce pending-only edits (extra safety)
+      if (order.status !== "Pending" || order.paymentStatus !== "Pending") {
+        return res.status(400).json({ message: "Only pending customer orders with pending payment can be updated" });
+      }
+
+      // Only allow status and paymentStatus
+      if ("status" in updates) order.status = updates.status;
+      if ("paymentStatus" in updates) order.paymentStatus = updates.paymentStatus;
+
+      await order.save();
+      return res.json(order);
+    }
+
+    // --- Staff-created order: full edit---
     if (updates.products) {
-      // Restore stock from old products
+      // restore stock from old lines
       for (const oldItem of order.products) {
         const oldProduct = await Product.findById(oldItem.product);
         if (oldProduct) {
@@ -118,8 +139,9 @@ export const updateOrder = async (req, res, next) => {
       for (const item of updates.products) {
         const productDoc = await Product.findOne({ productId: item.productId });
         if (!productDoc) return res.status(404).json({ message: `Product ${item.productId} not found` });
-        if (productDoc.stock < item.quantity) return res.status(400).json({ message: `Not enough stock for ${productDoc.name}` });
-
+        if (productDoc.stock < item.quantity) {
+          return res.status(400).json({ message: `Not enough stock for ${productDoc.name}` });
+        }
         productDoc.stock -= item.quantity;
         await productDoc.save();
 
@@ -127,13 +149,12 @@ export const updateOrder = async (req, res, next) => {
           product: productDoc._id,
           productId: productDoc.productId,
           quantity: item.quantity,
-          unitPrice: productDoc.price
+          unitPrice: productDoc.price,
         });
       }
       order.products = updatedProducts;
     }
 
-    // Update other fields
     if (updates.customerName) order.customerName = updates.customerName;
     if (updates.phoneNumber) order.phoneNumber = updates.phoneNumber;
     if (updates.address) order.address = updates.address;
@@ -148,6 +169,8 @@ export const updateOrder = async (req, res, next) => {
     next(err);
   }
 };
+
+
 
 // Delete an order
 export const deleteOrder = async (req, res, next) => {

@@ -41,34 +41,43 @@ export const getAllFeedback = async (_req, res) => {
 };
 
 
-// // --- ADD: update (edit) a feedback by id
-// export const updateFeedback = async (req, res) => {
-//   try {
-//     const { id } = req.params;
-//     const { email, name, serviceRating, comments } = req.body;
+// update (edit) a feedback by id
+export const updateFeedback = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { email, name } = req.body;
 
-//     const updated = await Feedback.findByIdAndUpdate(
-//       id,
-//       { email, name, serviceRating, comments },
-//       { new: true, runValidators: true }
-//     );
+    // Only allow updating email and name
+    const updateDoc = {};
+    if (email !== undefined) updateDoc.email = String(email).trim().toLowerCase();
+    if (name !== undefined)  updateDoc.name  = String(name).trim();
 
-//     if (!updated) {
-//       return res.status(404).json({ message: "Feedback not found" });
-//     }
+    if (Object.keys(updateDoc).length === 0) {
+      return res.status(400).json({ message: "Please provide name and/or email to update." });
+    }
 
-//     res.status(200).json({
-//       message: "Feedback updated successfully",
-//       feedback: updated,
-//     });
-//   } catch (error) {
-//     console.error("Error updating feedback:", error);
-//     res.status(400).json({
-//       message: "Error updating feedback",
-//       error: error.message,
-//     });
-//   }
-// };
+    const updated = await Feedback.findByIdAndUpdate(
+      id,
+      updateDoc,
+      { new: true, runValidators: true }
+    );
+
+    if (!updated) {
+      return res.status(404).json({ message: "Feedback not found" });
+    }
+
+    res.status(200).json({
+      message: "Feedback updated successfully",
+      feedback: updated,
+    });
+  } catch (error) {
+    console.error("Error updating feedback:", error);
+    res.status(400).json({
+      message: "Error updating feedback",
+      error: error.message,
+    });
+  }
+};
 
 // --- ADD: delete a feedback by id
 export const deleteFeedback = async (req, res) => {

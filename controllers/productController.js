@@ -197,93 +197,195 @@ export const updateStock = async (req, res) => {
 };
 
 /* ----------------- PDF REPORT ----------------- */
-/** PROTECTED: inventory report remains restricted */
+/** PROTECTED: inventory report (A4 landscape, themed & paginated) */
 export const getProductsReportPdf = async (req, res) => {
   if (!requireRole(req, res)) return;
   try {
     const filter = buildFilterFromQuery(req.query);
-    const products = await Product.find(filter).sort({ category: 1, name: 1 });
+    const products = await Product.find(filter).sort({ category: 1, name: 1 }).lean();
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", 'inline; filename="inventory-report.pdf"');
 
-    const doc = new PDFDocument({ size: "A4", margin: 36 });
+    // --- PDF setup (A4 landscape) ---
+    const doc = new PDFDocument({
+      size: "A4",
+      layout: "landscape",
+      margin: 36,
+    });
     doc.pipe(res);
 
-    // Header
-    doc
-      .fontSize(18)
-      .fillColor("#111")
-      .text("TechNova • Inventory Report", { continued: true })
-      .fillColor("#666")
-      .fontSize(10)
-      .text(`   ${new Date().toLocaleString()}`);
-    doc.moveDown(0.5);
+    // --- Theme (Blue Horizon-ish) ---
+    const colors = {
+      titleBar: "#CFE1FF",
+      headerRow: "#D9E7FF",
+      rowAlt: "#F3F8FF",
+      grid: "#B7CCF5",
+      text: "#1E3A8A",
+      textDark: "#163675",
+      faint: "#6B7280",
+    };
 
-    // Filters summary
-    doc.fontSize(10).fillColor("#444")
-      .text(`Filters: ${Object.keys(req.query).length ? JSON.stringify(req.query) : "None"}`);
-    doc.moveDown(0.5);
+    const page = () => ({ w: doc.page.width, h: doc.page.height, ml: doc.page.margins.left, mr: doc.page.margins.right, mt: doc.page.margins.top, mb: doc.page.margins.bottom });
+    const tableWidth = () => page().w - page().ml - page().mr;
+    const maxY = () => page().h - page().mb - 46; // keep room for footer
 
-    // Table header
+    // --- Columns (fit exactly 770pt table width on A4-landscape with 36pt margins) ---
+    // ID 100 • Name 280 (wrap) • Brand 120 • Category 150 • Price 80 (right) • Stock 40 (right)
     const cols = [
-      { key: "productId", label: "ID", width: 70 },
-      { key: "name", label: "Name", width: 170, wrap: true },
-      { key: "brand", label: "Brand", width: 80 },
-      { key: "category", label: "Category", width: 90 },
-      { key: "price", label: "Price", width: 60, align: "right" },
-      { key: "stock", label: "Stock", width: 50, align: "right" },
+      { key: "productId", label: "ID",       width: 100 },
+      { key: "name",      label: "Name",     width: 280, wrap: true },
+      { key: "brand",     label: "Brand",    width: 120 },
+      { key: "category",  label: "Category", width: 150 },
+      { key: "price",     label: "Price",    width: 80,  align: "right" },
+      { key: "stock",     label: "Stock",    width: 40,  align: "right" },
     ];
+    // Nudge Name width to fill exactly, in case of rounding
+    {
+      const sum = cols.reduce((s, c) => s + c.width, 0);
+      const gap = tableWidth() - sum;
+      if (gap) cols[1].width += gap;
+    }
 
-    let x = doc.x, y = doc.y;
-    const tableWidth = cols.reduce((s, c) => s + c.width, 0);
-    doc.rect(x, y, tableWidth, 18).fill("#f2f3f5").fillColor("#000");
-    cols.reduce((cx, c) => {
-      doc.fontSize(10).text(c.label, cx + 4, y + 4, { width: c.width - 8, align: c.align || "left" });
-      return cx + c.width;
-    }, x);
-    y += 18;
-
-    doc.fillColor("#111");
-    const lineH = 16;
-    const maxY = doc.page.height - doc.page.margins.bottom - 30;
-
+    // --- Helpers ---
     const currency = (n) =>
       typeof n === "number"
         ? n.toLocaleString(undefined, { style: "currency", currency: "USD" })
         : "";
 
-    const lineClamp = (text, maxWidth, maxLines = 2) => {
+    const lineClamp = (text, maxWidth, pdfDoc, maxLines = 2) => {
       const words = String(text || "").split(/\s+/);
       const out = [];
       let line = "";
       for (const w of words) {
         const test = line ? line + " " + w : w;
-        const width = doc.widthOfString(test, { size: 10 });
+        const width = pdfDoc.widthOfString(test, { size: 10 });
         if (width <= maxWidth) {
           line = test;
         } else {
-          out.push(line || w);
+          if (line) out.push(line);
+          else out.push(w);
           line = w;
           if (out.length === maxLines - 1) break;
         }
       }
       out.push(line);
       if (out.length > maxLines) out.length = maxLines;
-      // ellipsis if truncated
-      if (words.join(" ") !== out.join(" ")) {
-        const last = out[maxLines - 1] || "";
-        let ell = last + "…";
-        while (doc.widthOfString(ell, { size: 10 }) > maxWidth && ell.length > 1) {
-          ell = ell.slice(0, -2) + "…";
+      const original = words.join(" ");
+      const joined = out.join(" ");
+      if (original !== joined) {
+        let last = (out[maxLines - 1] || "") + "…";
+        while (pdfDoc.widthOfString(last, { size: 10 }) > maxWidth && last.length > 1) {
+          last = last.slice(0, -2) + "…";
         }
-        out[maxLines - 1] = ell;
+        out[maxLines - 1] = last;
       }
       return out;
     };
 
-    for (const p of products) {
-      const cells = {
+    const drawTitleBar = () => {
+      const p = page();
+      const y0 = p.mt - 6;
+      doc.save();
+      doc.rect(p.ml - 2, y0, tableWidth() + 4, 28).fill(colors.titleBar);
+      doc.restore();
+
+      doc.fillColor(colors.text).fontSize(18).text("TechNova • Inventory Report", p.ml + 12, y0 + 6, { continued: true });
+      doc.fontSize(10).fillColor(colors.faint).text(`${new Date().toLocaleString()}`, p.ml + 12, y0 + 10, {
+        align: "right",
+        width: tableWidth() - 24,
+      });
+      doc.moveDown(0.4);
+    };
+
+    const drawFiltersLine = () => {
+      const filterText =
+        Object.keys(req.query).length ? JSON.stringify(req.query) : "None";
+      doc.fontSize(10).fillColor(colors.faint).text(`Filters: ${filterText}`, page().ml, doc.y + 2);
+      doc.moveDown(0.5);
+    };
+
+    const drawTableHeader = () => {
+      const p = page();
+      const x0 = p.ml;
+      let y0 = doc.y + 4;
+
+      // header background
+      doc.save();
+      doc.rect(x0 - 2, y0, tableWidth() + 4, 20).fill(colors.headerRow);
+      doc.restore();
+
+      // header texts
+      let x = x0;
+      doc.fontSize(11).fillColor(colors.textDark);
+      cols.forEach((c) => {
+        doc.text(c.label, x + 8, y0 + 5, { width: c.width - 16, align: c.align || "left" });
+        x += c.width;
+      });
+
+      // bottom line + vertical grid
+      doc
+        .moveTo(x0, y0 + 20)
+        .lineTo(x0 + tableWidth(), y0 + 20)
+        .strokeColor(colors.grid)
+        .lineWidth(0.75)
+        .stroke();
+
+      drawVerticalGrid(y0, y0 + 20);
+      return y0 + 20;
+    };
+
+    const drawVerticalGrid = (yTop, yBottom) => {
+      const p = page();
+      let x = p.ml;
+      doc.strokeColor(colors.grid).lineWidth(0.75);
+      cols.forEach((c, i) => {
+        doc.moveTo(x, yTop).lineTo(x, yBottom).stroke();
+        x += c.width;
+      });
+      // right bound
+      doc.moveTo(p.ml + tableWidth(), yTop).lineTo(p.ml + tableWidth(), yBottom).stroke();
+    };
+
+    const drawFooterTotals = (count, totalEst) => {
+      const p = page();
+      const y0 = doc.y + 8;
+      const h = 26;
+
+      // footer band
+      doc.save();
+      doc.rect(p.ml - 2, y0, tableWidth() + 4, h).fill(colors.headerRow);
+      doc.restore();
+
+      // left: total items
+      doc.fontSize(12).fillColor(colors.textDark).text(`Total items: ${count}`, p.ml + 12, y0 + 6);
+
+      // right: total estimation
+      doc.text(
+        `Total estimation (price × stock): ${currency(totalEst)}`,
+        p.ml,
+        y0 + 6,
+        { align: "right", width: tableWidth() - 12 }
+      );
+      doc.moveDown(1.5);
+    };
+
+    const startNewPage = () => {
+      drawTitleBar();
+      drawFiltersLine();
+      doc.y = drawTableHeader();
+    };
+
+    // first page header
+    startNewPage();
+
+    // --- Rows ---
+    let y = doc.y;
+    let rowIndex = 0;
+    let totalEst = 0;
+
+    products.forEach((p) => {
+      const row = {
         productId: p.productId ?? "",
         name: p.name ?? "",
         brand: p.brand ?? "",
@@ -292,58 +394,72 @@ export const getProductsReportPdf = async (req, res) => {
         stock: String(p.stock ?? ""),
       };
 
-      let requiredHeight = lineH;
-      const wrapped = {};
-
-      cols.forEach((c) => {
-        const text = String(cells[c.key] ?? "");
-        if (c.wrap) {
-          const lines = lineClamp(text, c.width - 8, 2);
-          wrapped[c.key] = lines;
-          requiredHeight = Math.max(requiredHeight, 4 + lines.length * 12);
-        }
-      });
-
-      if (y + requiredHeight > maxY) {
-        doc.addPage();
-        y = doc.y;
+      // compute row height (only 'name' wraps)
+      let rowH = 20;
+      const wraps = {};
+      const nameCol = cols.find((c) => c.key === "name");
+      if (nameCol) {
+        const lines = lineClamp(row[nameCol.key], nameCol.width - 16, doc, 2);
+        wraps[nameCol.key] = lines;
+        rowH = Math.max(rowH, 6 + lines.length * 12);
       }
 
-      // draw row
-      let cx = x;
+      // page break
+      if (y + rowH > maxY()) {
+        doc.addPage();
+        startNewPage();
+        y = doc.y;
+        rowIndex = 0;
+      }
+
+      // zebra background
+      if (rowIndex % 2 === 1) {
+        doc.save();
+        doc.rect(page().ml - 2, y, tableWidth() + 4, rowH).fill(colors.rowAlt);
+        doc.restore();
+      }
+
+      // draw row text
+      let x = page().ml;
+      doc.fontSize(10).fillColor(colors.text);
       cols.forEach((c) => {
-        doc.fontSize(10).fillColor("#111");
-        if (c.wrap && wrapped[c.key]) {
-          const lines = wrapped[c.key];
-          lines.forEach((ln, i) => {
-            doc.text(ln, cx + 4, y + 3 + i * 12, {
-              width: c.width - 8,
+        if (c.key === "name" && wraps[c.key]) {
+          wraps[c.key].forEach((ln, i) => {
+            doc.text(ln, x + 8, y + 4 + i * 12, {
+              width: c.width - 16,
               align: c.align || "left",
             });
           });
         } else {
-          doc.text(String(cells[c.key] ?? ""), cx + 4, y + 3, {
-            width: c.width - 8,
+          doc.text(String(row[c.key] ?? ""), x + 8, y + 4, {
+            width: c.width - 16,
             align: c.align || "left",
           });
         }
-        cx += c.width;
+        x += c.width;
       });
 
-      y += requiredHeight;
-
-      // row separator
+      // row bottom line + vertical grid
       doc
-        .moveTo(x, y - 2)
-        .lineTo(x + tableWidth, y - 2)
-        .strokeColor("#e9eaee")
-        .lineWidth(0.5)
+        .moveTo(page().ml, y + rowH)
+        .lineTo(page().ml + tableWidth(), y + rowH)
+        .strokeColor(colors.grid)
+        .lineWidth(0.75)
         .stroke();
-    }
 
-    // Footer
-    doc.moveDown(1.2);
-    doc.fontSize(10).fillColor("#444").text(`Total items: ${products.length}`);
+      drawVerticalGrid(y, y + rowH);
+
+      y += rowH;
+      rowIndex += 1;
+
+      // running estimation: price * stock (using raw numbers)
+      totalEst += (Number(p.price) || 0) * (Number(p.stock) || 0);
+    });
+
+    // --- Footer totals (same page style) ---
+    doc.y = y;
+    drawFooterTotals(products.length, totalEst);
+
     doc.end();
   } catch (err) {
     console.error(err);

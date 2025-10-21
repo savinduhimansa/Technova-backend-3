@@ -4,6 +4,7 @@ import {
   createPublicOrder,
   getMyPublicOrders,
   cancelMyPublicOrder,
+  updateMyPublicOrder,   // ⬅️ NEW
 } from "../controllers/orderPublicController.js";
 import jwt from "jsonwebtoken";
 
@@ -16,34 +17,32 @@ function requireUserAuth(req, res, next) {
   if (!token) return res.status(401).json({ message: "Auth required" });
 
   try {
-    // IMPORTANT: userController signs with JWT_KEY, not JWT_SECRET
     const payload = jwt.verify(token, process.env.JWT_KEY);
-
-    // userController uses 'userId' claim (not 'id')
     const id = payload.userId || null;
     const role = payload.role || null;
     const email = payload.email || null;
 
     if (!id) return res.status(401).json({ message: "Token missing user id" });
-
-    // Public checkout is for customers; allow admin if you want to.
     if (!["user", "admin"].includes(role)) {
       return res.status(403).json({ message: "Forbidden: customers only" });
     }
 
-    req.user = { id, email, role }; // controller reads req.user.id
+    req.user = { id, email, role };
     next();
   } catch (err) {
     console.error("Auth error:", err.name, err.message);
     return res.status(401).json({
-      message:
-        err.name === "TokenExpiredError" ? "Token expired" : "Invalid token",
+      message: err.name === "TokenExpiredError" ? "Token expired" : "Invalid token",
     });
   }
 }
 
 router.post("/", requireUserAuth, createPublicOrder);
 router.get("/mine", requireUserAuth, getMyPublicOrders);
+
+// ⬇️ NEW: update my order (edit items by name + shipping fields)
+router.put("/:id", requireUserAuth, updateMyPublicOrder);
+
 router.patch("/:id/cancel", requireUserAuth, cancelMyPublicOrder);
 
 export default router;
